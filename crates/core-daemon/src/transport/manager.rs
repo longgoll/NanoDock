@@ -59,7 +59,7 @@ impl<E: WslExecutor> TransportManager<E> {
                 Err(err) => {
                     warn!(attempt, error = %err, "Transport connect failed; retrying");
                     last_err = Some(err);
-                    self.close_transport().await;
+                    self.close_if_dead().await;
                     continue;
                 }
             };
@@ -68,7 +68,9 @@ impl<E: WslExecutor> TransportManager<E> {
                 Err(err) => {
                     warn!(attempt, error = %err, "Stream open failed; reconnecting transport");
                     last_err = Some(err);
-                    self.close_transport().await;
+                    // Only tear down the transport instance that actually failed,
+                    // so concurrent callers that already reconnected are not disrupted.
+                    self.close_if_same(&transport).await;
                 }
             }
         }
@@ -114,8 +116,17 @@ impl<E: WslExecutor> TransportManager<E> {
             }
         }
 
-        info!(distro = %self.distro_name, "Auto-waking WSL2 micro-distro");
-        wake_distro(self.wsl.as_ref(), &self.distro_name).await?;
+        let already_running = if let Some(state_lock) = &self.state {
+            *state_lock.read().await == EngineState::Running
+        } else {
+            false
+        };
+        if already_running {
+            tracing::debug!(distro = %self.distro_name, "Reconnecting WSL2 transport");
+        } else {
+            info!(distro = %self.distro_name, "Auto-waking WSL2 micro-distro");
+            wake_distro(self.wsl.as_ref(), &self.distro_name).await?;
+        }
 
         let transport: Arc<dyn StreamTransport> =
             if let Some(hv) = try_connect_hyperv_transport(DEFAULT_VSOCK_PORT).await {
@@ -141,10 +152,25 @@ impl<E: WslExecutor> TransportManager<E> {
         }
     }
 
-    pub async fn close_transport(&self) {
+    async fn close_if_same(&self, target: &Arc<dyn StreamTransport>) {
         let mut guard = self.active.lock().await;
-        if let Some(t) = guard.take() {
-            let _ = t.close().await;
+        if let Some(current) = guard.as_ref() {
+            if Arc::ptr_eq(current, target) {
+                if let Some(t) = guard.take() {
+                    let _ = t.close().await;
+                }
+            }
+        }
+    }
+
+    async fn close_if_dead(&self) {
+        let mut guard = self.active.lock().await;
+        if let Some(current) = guard.as_ref() {
+            if !current.is_alive() {
+                if let Some(t) = guard.take() {
+                    let _ = t.close().await;
+                }
+            }
         }
     }
 }
@@ -201,5 +227,45 @@ mod tests {
             rx.try_recv().unwrap(),
             DaemonEvent::StateChanged(EngineState::Stopped)
         );
+    }
+
+    struct DummyTransport {
+        alive: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait]
+    impl StreamTransport for DummyTransport {
+        async fn open_stream(&self) -> anyhow::Result<BoxedStream> {
+            anyhow::bail!("unused")
+        }
+
+        fn is_alive(&self) -> bool {
+            self.alive.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        async fn close(&self) -> anyhow::Result<()> {
+            self.alive.store(false, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn close_if_same_does_not_close_newer_transport() {
+        let mgr = TransportManager::new(Arc::new(NoopWsl), "nanodock".to_string());
+        let t1: Arc<dyn StreamTransport> = Arc::new(DummyTransport {
+            alive: std::sync::atomic::AtomicBool::new(true),
+        });
+        let t2: Arc<dyn StreamTransport> = Arc::new(DummyTransport {
+            alive: std::sync::atomic::AtomicBool::new(true),
+        });
+
+        *mgr.active.lock().await = Some(Arc::clone(&t2));
+        mgr.close_if_same(&t1).await;
+        assert!(t2.is_alive());
+        assert!(mgr.active.lock().await.is_some());
+
+        mgr.close_if_same(&t2).await;
+        assert!(!t2.is_alive());
+        assert!(mgr.active.lock().await.is_none());
     }
 }

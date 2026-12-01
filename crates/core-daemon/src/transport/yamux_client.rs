@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -11,6 +12,11 @@ use tracing::{debug, error};
 use yamux::{Config, Connection, Mode};
 
 use crate::transport::traits::{BoxedStream, StreamTransport};
+
+enum ConnEvent {
+    Outbound(Result<yamux::Stream, yamux::ConnectionError>),
+    Inbound(Option<Result<yamux::Stream, yamux::ConnectionError>>),
+}
 
 enum ControlMsg {
     OpenStream(oneshot::Sender<anyhow::Result<yamux::Stream>>),
@@ -36,15 +42,18 @@ impl YamuxClient {
 
         tokio::spawn(async move {
             let mut conn = Connection::new(io.compat(), build_yamux_config(), Mode::Client);
+            let mut pending_opens: VecDeque<oneshot::Sender<anyhow::Result<yamux::Stream>>> =
+                VecDeque::new();
             loop {
+                while pending_opens.front().is_some_and(|r| r.is_closed()) {
+                    pending_opens.pop_front();
+                }
+
                 tokio::select! {
                     msg = cmd_rx.recv() => {
                         match msg {
                             Some(ControlMsg::OpenStream(reply)) => {
-                                let res = poll_fn(|cx| conn.poll_new_outbound(cx))
-                                    .await
-                                    .map_err(|e| anyhow::anyhow!("yamux open stream: {e}"));
-                                let _ = reply.send(res);
+                                pending_opens.push_back(reply);
                             }
                             Some(ControlMsg::Close) | None => {
                                 let _ = poll_fn(|cx| conn.poll_close(cx)).await;
@@ -52,19 +61,45 @@ impl YamuxClient {
                             }
                         }
                     }
-                    inbound = poll_fn(|cx| conn.poll_next_inbound(cx)) => {
-                        match inbound {
-                            Some(Ok(_)) => debug!("ignoring unexpected inbound yamux stream"),
-                            Some(Err(e)) => {
+                    ev = poll_fn(|cx| {
+                        if let std::task::Poll::Ready(inbound) = conn.poll_next_inbound(cx) {
+                            return std::task::Poll::Ready(ConnEvent::Inbound(inbound));
+                        }
+                        if !pending_opens.is_empty() {
+                            if let std::task::Poll::Ready(res) = conn.poll_new_outbound(cx) {
+                                return std::task::Poll::Ready(ConnEvent::Outbound(res));
+                            }
+                        }
+                        std::task::Poll::Pending
+                    }) => {
+                        match ev {
+                            ConnEvent::Outbound(res) => {
+                                if let Some(reply) = pending_opens.pop_front() {
+                                    let _ = reply.send(res.map_err(|e| anyhow::anyhow!("yamux open stream: {e}")));
+                                }
+                            }
+                            ConnEvent::Inbound(Some(Ok(_))) => {
+                                debug!("ignoring unexpected inbound yamux stream");
+                            }
+                            ConnEvent::Inbound(Some(Err(e))) => {
                                 error!("yamux connection error: {e}");
                                 break;
                             }
-                            None => break,
+                            ConnEvent::Inbound(None) => break,
                         }
                     }
                 }
             }
             alive_flag.store(false, Ordering::SeqCst);
+            for reply in pending_opens.drain(..) {
+                let _ = reply.send(Err(anyhow::anyhow!("yamux transport closed")));
+            }
+            cmd_rx.close();
+            while let Ok(msg) = cmd_rx.try_recv() {
+                if let ControlMsg::OpenStream(reply) = msg {
+                    let _ = reply.send(Err(anyhow::anyhow!("yamux transport closed")));
+                }
+            }
             on_exit();
         });
 
@@ -83,6 +118,9 @@ fn build_yamux_config() -> Config {
 #[async_trait]
 impl StreamTransport for YamuxClient {
     async fn open_stream(&self) -> anyhow::Result<BoxedStream> {
+        if !self.is_alive() {
+            anyhow::bail!("yamux transport closed");
+        }
         let (tx, rx) = oneshot::channel();
         self.cmd_tx
             .send(ControlMsg::OpenStream(tx))
@@ -97,8 +135,8 @@ impl StreamTransport for YamuxClient {
     }
 
     async fn close(&self) -> anyhow::Result<()> {
-        let _ = self.cmd_tx.send(ControlMsg::Close).await;
         self.alive.store(false, Ordering::SeqCst);
+        let _ = self.cmd_tx.send(ControlMsg::Close).await;
         Ok(())
     }
 }
@@ -142,6 +180,8 @@ mod tests {
 
         client.close().await.unwrap();
         assert!(!client.is_alive());
+        let err = client.open_stream().await.err().unwrap();
+        assert!(err.to_string().contains("closed"));
         server_task.abort();
     }
 }
