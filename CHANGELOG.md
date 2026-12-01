@@ -5,6 +5,11 @@ All notable changes to NanoDock will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.3] - 2026-12-01
+
+### Fixed
+- **Docker HTTP Startup Retry Window:** Extended empty-EOF retry budget for idempotent `GET` requests (`http.rs` and `container_files.rs`) from 3 attempts (450ms) to 6 attempts (3.0s total) to cover `dockerd` socket initialization (~1.2s+).
+
 ## [0.8.2] - 2026-12-01
 
 ### Fixed
