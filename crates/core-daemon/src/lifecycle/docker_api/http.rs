@@ -66,7 +66,6 @@ pub(in crate::lifecycle) async fn docker_http_json_request<E: WslExecutor>(
     path: &str,
     json_body: Option<&Value>,
 ) -> anyhow::Result<(u16, Vec<u8>)> {
-    let mut stream = transport.open_docker_stream().await?;
     let body_bytes = match json_body {
         Some(v) => serde_json::to_vec(v)?,
         None => Vec::new(),
@@ -79,17 +78,27 @@ pub(in crate::lifecycle) async fn docker_http_json_request<E: WslExecutor>(
     } else {
         format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
     };
-    stream.write_all(req.as_bytes()).await?;
-    if !body_bytes.is_empty() {
-        stream.write_all(&body_bytes).await?;
-    }
+
+    // Retry idempotent GET requests if dockerd/guest-agent closes the stream with 0 bytes
+    // (e.g. while dockerd is still initializing or recovering its socket).
+    let max_attempts = if method.eq_ignore_ascii_case("GET") {
+        3
+    } else {
+        1
+    };
 
     let mut raw = Vec::new();
-    tokio::time::timeout(Duration::from_secs(300), stream.read_to_end(&mut raw))
-        .await
-        .context("timed out waiting for dockerd HTTP response")??;
+    for attempt in 0..max_attempts {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_millis(150 * attempt as u64)).await;
+        }
+        raw = send_docker_http_once(transport, req.as_bytes(), &body_bytes).await?;
+        if !raw.is_empty() {
+            break;
+        }
+    }
 
-    let status = parse_http_status(&raw).context("malformed HTTP status from dockerd")?;
+    let status = parse_http_status(&raw)?;
     let body = extract_http_body(&raw).context("malformed HTTP response from dockerd")?;
 
     if status >= 400 {
@@ -103,10 +112,52 @@ pub(in crate::lifecycle) async fn docker_http_json_request<E: WslExecutor>(
     Ok((status, body))
 }
 
-fn parse_http_status(raw: &[u8]) -> Option<u16> {
-    let line_end = raw.windows(2).position(|w| w == b"\r\n")?;
-    let status_line = std::str::from_utf8(&raw[..line_end]).ok()?;
-    status_line.split_whitespace().nth(1)?.parse().ok()
+async fn send_docker_http_once<E: WslExecutor>(
+    transport: &TransportManager<E>,
+    req_bytes: &[u8],
+    body_bytes: &[u8],
+) -> anyhow::Result<Vec<u8>> {
+    let mut stream = transport.open_docker_stream().await?;
+    stream.write_all(req_bytes).await?;
+    if !body_bytes.is_empty() {
+        stream.write_all(body_bytes).await?;
+    }
+    stream.flush().await?;
+
+    let mut raw = Vec::new();
+    tokio::time::timeout(Duration::from_secs(300), stream.read_to_end(&mut raw))
+        .await
+        .context("timed out waiting for dockerd HTTP response")??;
+    Ok(raw)
+}
+
+pub(in crate::lifecycle) fn parse_http_status_line(line: &str) -> anyhow::Result<u16> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("empty response from dockerd (connection closed before HTTP status)");
+    }
+    trimmed
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .with_context(|| {
+            let snippet: String = trimmed.chars().take(120).collect();
+            format!("malformed HTTP status from dockerd: {snippet:?}")
+        })
+}
+
+fn parse_http_status(raw: &[u8]) -> anyhow::Result<u16> {
+    if raw.is_empty() {
+        anyhow::bail!("empty response from dockerd (connection closed before HTTP status)");
+    }
+    let line_end = raw
+        .windows(2)
+        .position(|w| w == b"\r\n")
+        .or_else(|| raw.iter().position(|&b| b == b'\n'))
+        .unwrap_or(raw.len());
+    let status_line = std::str::from_utf8(&raw[..line_end])
+        .context("non-UTF8 HTTP status line from dockerd")?;
+    parse_http_status_line(status_line)
 }
 
 pub(crate) fn sanitize_path_segment(input: &str) -> anyhow::Result<&str> {
@@ -195,7 +246,19 @@ pub(crate) fn decode_chunked_body(mut data: &[u8]) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_docker_logs, extract_http_body};
+    use super::{decode_docker_logs, extract_http_body, parse_http_status, parse_http_status_line};
+
+    #[test]
+    fn parses_http_status_and_reports_empty_vs_malformed() {
+        assert_eq!(parse_http_status(b"HTTP/1.1 200 OK\r\n\r\n").unwrap(), 200);
+        assert_eq!(parse_http_status_line("HTTP/1.1 404 Not Found\r\n").unwrap(), 404);
+
+        let empty_err = parse_http_status(b"").unwrap_err().to_string();
+        assert!(empty_err.contains("empty response from dockerd"), "{empty_err}");
+
+        let malformed_err = parse_http_status(b"GARBAGE\r\n").unwrap_err().to_string();
+        assert!(malformed_err.contains("malformed HTTP status from dockerd"), "{malformed_err}");
+    }
 
     #[test]
     fn decodes_plain_json_http_response() {

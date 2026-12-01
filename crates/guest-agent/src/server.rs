@@ -49,6 +49,15 @@ async fn connect_docker_socket(socket_path: &str) -> anyhow::Result<UnixStream> 
         }
     }
 
+    for attempt in 0..10 {
+        if attempt > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        if let Ok(stream) = UnixStream::connect(socket_path).await {
+            return Ok(stream);
+        }
+    }
+
     UnixStream::connect(socket_path)
         .await
         .with_context(|| format!("failed to connect to {socket_path}"))

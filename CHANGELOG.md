@@ -5,6 +5,13 @@ All notable changes to NanoDock will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.2] - 2026-12-01
+
+### Fixed
+- **Docker HTTP Empty Response & Retry:** Flushed request streams and retried idempotent `GET` requests (including container archive streaming) when `dockerd` closes the stream with 0 bytes during startup/recovery, and reported empty EOF distinctly from malformed HTTP status lines.
+- **Guest Agent Socket Connect Retry:** Added a brief retry loop in `nanodock-agent` after `/init.sh` recovery while `dockerd` finishes binding `/var/run/docker.sock`.
+- **Networks Prune Button:** Excluded built-in Docker networks (`bridge`, `host`, `none`) from the `Prune Unused` count in `NetworksView` so the button no longer stays stuck at `(3)` when no custom unused networks exist.
+
 ## [0.8.1] - 2026-12-01
 
 ### Fixed

@@ -31,6 +31,9 @@
   const totalCount = $derived(engineStore.networks.length);
   const inUseCount = $derived(engineStore.networks.filter((n) => n.in_use).length);
   const unusedCount = $derived(totalCount - inUseCount);
+  const prunableCount = $derived(
+    engineStore.networks.filter((n) => !n.in_use && !BUILTIN_NETWORKS.has(n.name)).length,
+  );
 
   const filtered = $derived(
     engineStore.networks.filter((n) => {
@@ -129,7 +132,7 @@
           <Icon name="plus" class="h-3.5 w-3.5" />
           {i18n.t.networks.newNetwork}
         </button>
-        {#if unusedCount > 0}
+        {#if prunableCount > 0}
           <button
             type="button"
             onclick={confirmPrune}
@@ -140,7 +143,7 @@
               name={engineStore.isPending("networks:prune") ? "spinner" : "trash"}
               class={`h-3.5 w-3.5 ${engineStore.isPending("networks:prune") ? "animate-spin" : ""}`}
             />
-            {i18n.t.networks.pruneUnused(unusedCount)}
+            {i18n.t.networks.pruneUnused(prunableCount)}
           </button>
         {/if}
         <RefreshButton

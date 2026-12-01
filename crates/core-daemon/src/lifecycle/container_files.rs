@@ -1,10 +1,14 @@
+use std::time::Duration;
+
 use anyhow::Context as _;
 use serde_json::Value;
 use shared_types::ContainerFileEntry;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use wsl_bridge::WslExecutor;
 
-use crate::lifecycle::docker_api::{percent_encode_query, sanitize_path_segment};
+use crate::lifecycle::docker_api::{
+    parse_http_status_line, percent_encode_query, sanitize_path_segment,
+};
 use crate::transport::TransportManager;
 
 const MAX_FILE_PREVIEW_BYTES: usize = 64 * 1024;
@@ -46,20 +50,31 @@ async fn open_archive_stream<E: WslExecutor>(
     path: &str,
 ) -> anyhow::Result<HttpBodyReader<impl AsyncRead + Unpin>> {
     let encoded = percent_encode_query(path);
-    let mut stream = transport.open_docker_stream().await?;
     let req = format!(
         "GET /containers/{clean_id}/archive?path={encoded} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
     );
-    stream.write_all(req.as_bytes()).await?;
 
-    let mut reader = BufReader::new(stream);
+    let mut reader = None;
     let mut status_line = String::new();
-    reader.read_line(&mut status_line).await?;
-    let status: u16 = status_line
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse().ok())
-        .context("malformed HTTP status from dockerd")?;
+    for attempt in 0..3 {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_millis(150 * attempt as u64)).await;
+        }
+        let mut stream = transport.open_docker_stream().await?;
+        stream.write_all(req.as_bytes()).await?;
+        stream.flush().await?;
+
+        let mut buf_reader = BufReader::new(stream);
+        status_line.clear();
+        let n = buf_reader.read_line(&mut status_line).await?;
+        if n > 0 {
+            reader = Some(buf_reader);
+            break;
+        }
+    }
+
+    let mut reader = reader.context("empty response from dockerd (connection closed before HTTP status)")?;
+    let status = parse_http_status_line(&status_line)?;
 
     let mut chunked = false;
     loop {
