@@ -5,6 +5,13 @@ All notable changes to NanoDock will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.1] - 2026-12-01
+
+### Fixed
+- **Yamux Transport Race & Cancellation:** Fixed a concurrency race in `TransportManager::open_docker_stream` where a failing caller's `close_transport()` could tear down a newer transport opened by another task, causing `"yamux open stream cancelled"` and repeated `Auto-waking WSL2 micro-distro` loops.
+- **Yamux Driver Loop & Shutdown Handling:** Marked `YamuxClient` as closed before sending `ControlMsg::Close`, drained pending `OpenStream` requests on exit, and polled `poll_new_outbound` alongside `poll_next_inbound` in the same `poll_fn` to prevent stream-limit deadlocks.
+- **Transport Reconnect Overhead:** Skipped redundant `wake_distro` calls in `TransportManager::ensure_connected` when `EngineState` is already `Running`.
+
 ## [0.8.0] - 2026-11-27
 
 ### Added
