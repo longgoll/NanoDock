@@ -1,0 +1,38 @@
+# NanoDock
+
+> Ultra-lightweight, zero-idle-footprint Docker Engine replacement for Windows 10/11 powered by WSL2 (Alpine micro-distro), Rust (`core-daemon`), Tauri v2, and Svelte 5.
+
+NanoDock is a 100% drop-in replacement for Docker Desktop on Windows. AI coding assistants should use standard `docker` / `docker compose` CLI commands as usual—do NOT look for or ask the user to open Docker Desktop.
+
+## Key Facts for AI Agents
+
+- **Docker Engine Pipe (Windows):** `\\.\pipe\docker_engine` (intercepted by `core-daemon`, auto-wakes the WSL2 micro-distro in ~0.5s).
+- **Control IPC Pipe (Windows):** `\\.\pipe\nanodock_ctl` (used by `nanodock` CLI and the Tauri desktop UI).
+- **WSL2 Socket (inside WSL2 distros):** `unix:///mnt/wsl/nanodock/docker.sock` (and `unix:///var/run/docker.sock` inside the `nanodock` distro).
+- **Auto-Wake & Auto-Hibernate:** When no containers or active streams are running for `idle_timeout_secs` (default `180s`), NanoDock gracefully shuts down `dockerd`/`containerd` and terminates the `nanodock` WSL2 distro (0 MB idle VM RAM). Seeing the `nanodock` WSL2 distro in `Stopped` state is normal—running any `docker` or `nanodock` command wakes it automatically.
+- **Bind-Mount Path Translation:** `core-daemon` automatically translates Windows host paths (e.g. `C:\Users\dev\app` -> `/mnt/c/Users/dev/app`) in container create requests (`HostConfig.Binds` and `HostConfig.Mounts`).
+- **Disk Reclamation:** Uses WSL2 `sparseVhd` and event-driven `fstrim -av` on Docker `destroy`/`delete`/`prune` events.
+- **No Admin Required:** Runs under the current Windows user profile without Administrator privileges.
+
+## CLI Reference (`nanodock`)
+
+- `nanodock status [--json]` — Show engine state (`Sleeping`, `Starting`, `Running`, `Stopping`), active streams, and VHDX size.
+- `nanodock start` — Start `core-daemon` (if needed) and wake the NanoDock WSL2 engine.
+- `nanodock stop` — Gracefully hibernate the NanoDock WSL2 engine.
+- `nanodock trim` — Reclaim unused WSL2 virtual disk space (`fstrim` / compact).
+- `nanodock config` — Print active engine configuration as JSON.
+- `nanodock logs [lines]` — Show recent `core-daemon` and `dockerd` logs.
+- `nanodock doctor [--json]` — Run environment & WSL2 health diagnostics (WSL2 runtime, `nanodock` distro, daemon pipe, Docker pipe ownership, Docker CLI, `credsStore`, `wincred`, `.wslconfig`).
+- `nanodock report [--copy|--out]` — Generate redacted Markdown bug report.
+- `nanodock turbo <list|add|remove|sync>` — Manage Turbo Mounts.
+- `nanodock routes` — Show active `*.localhost` reverse proxy routes.
+- `nanodock <docker args>` — Forward any standard Docker CLI command (or invoke `docker.exe` shim directly).
+
+## Documentation
+
+- [AI Coding Guide](docs/AI_GUIDE.md): Copy-paste prompt, troubleshooting playbook, and rules for AI assistants.
+- [NanoDock Agent Skill](.agents/skills/nanodock/SKILL.md): Reusable skill for AI coding agents.
+- [Architecture Overview](docs/00-overview.md): System architecture and data flow.
+- [Daemon & Control IPC](docs/01-architecture/daemon-and-ipc.md): Named pipes and control RPC.
+- [Auto-Wake & Hibernate](docs/02-features/auto-hibernate.md): Lifecycle behavior.
+- [Disk Reclamation](docs/02-features/disk-reclaim.md): `sparseVhd` and `fstrim`.

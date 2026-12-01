@@ -39,7 +39,10 @@ async fn run(args: Vec<OsString>) -> anyhow::Result<u8> {
             println!("nanodock {}", env!("CARGO_PKG_VERSION"));
             Ok(0)
         }
-        "status" if args.len() == 1 => engine_cmds::cmd_status().await,
+        "status" if has_optional_json_flag(&args[1..]) => {
+            let json = has_json_flag(&args[1..]);
+            engine_cmds::cmd_status(json).await
+        }
         "start" if args.len() == 1 => engine_cmds::cmd_start().await,
         "stop" if args.len() == 1 => engine_cmds::cmd_stop().await,
         "trim" if args.len() == 1 => engine_cmds::cmd_trim().await,
@@ -51,7 +54,10 @@ async fn run(args: Vec<OsString>) -> anyhow::Result<u8> {
                 .unwrap_or(100);
             engine_cmds::cmd_logs(lines).await
         }
-        "doctor" if args.len() == 1 => doctor::cmd_doctor().await,
+        "doctor" if has_optional_json_flag(&args[1..]) => {
+            let json = has_json_flag(&args[1..]);
+            doctor::cmd_doctor(json).await
+        }
         "report" => {
             let sub: Vec<String> = args[1..]
                 .iter()
@@ -75,6 +81,14 @@ async fn run(args: Vec<OsString>) -> anyhow::Result<u8> {
     }
 }
 
+fn has_optional_json_flag(rest: &[OsString]) -> bool {
+    rest.is_empty() || (rest.len() == 1 && rest[0] == "--json")
+}
+
+fn has_json_flag(rest: &[OsString]) -> bool {
+    rest.first().is_some_and(|arg| arg == "--json")
+}
+
 fn print_help() {
     println!(
         "\
@@ -86,11 +100,11 @@ USAGE:
 ENGINE COMMANDS:
     start                  Start core-daemon (if needed) and wake the NanoDock WSL2 engine
     stop                   Gracefully hibernate the NanoDock WSL2 engine
-    status                 Show engine state, active streams, and status
+    status [--json]        Show engine state, active streams, and status
     trim                   Reclaim unused WSL2 virtual disk space (fstrim / compact)
     config                 Print the active engine configuration
     logs [lines]           Show recent core-daemon and dockerd logs
-    doctor                 Run environment & WSL2 health diagnostics
+    doctor [--json]        Run environment & WSL2 health diagnostics
     report [--copy|--out]  Generate redacted Markdown bug report (works offline too)
     turbo <subcommand>     Manage Turbo Mounts (list, add <win_path>, remove <id>, sync [id])
     routes                 Show active *.localhost reverse proxy routes

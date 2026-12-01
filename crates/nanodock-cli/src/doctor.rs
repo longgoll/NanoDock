@@ -20,7 +20,7 @@ pub struct DoctorCheck {
     pub detail: String,
 }
 
-pub async fn cmd_doctor() -> anyhow::Result<u8> {
+pub async fn cmd_doctor(json: bool) -> anyhow::Result<u8> {
     let mut checks = Vec::new();
     checks.push(check_wsl2_installed());
     checks.push(check_nanodock_distro());
@@ -31,21 +31,42 @@ pub async fn cmd_doctor() -> anyhow::Result<u8> {
     checks.push(check_wincred());
     checks.push(check_wslconfig());
 
+    let failures = checks.iter().filter(|c| c.level == CheckLevel::Fail).count() as u8;
+    let warnings = checks.iter().filter(|c| c.level == CheckLevel::Warn).count() as u8;
+
+    if json {
+        let items: Vec<_> = checks
+            .iter()
+            .map(|c| {
+                let level = match c.level {
+                    CheckLevel::Ok => "ok",
+                    CheckLevel::Warn => "warn",
+                    CheckLevel::Fail => "fail",
+                };
+                serde_json::json!({
+                    "name": c.name,
+                    "level": level,
+                    "detail": c.detail,
+                })
+            })
+            .collect();
+        let payload = serde_json::json!({
+            "ok": failures == 0,
+            "failures": failures,
+            "warnings": warnings,
+            "checks": items,
+        });
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+        return Ok(if failures > 0 { 1 } else { 0 });
+    }
+
     println!("NanoDock Environment Diagnostics");
     println!("================================");
-    let mut failures = 0u8;
-    let mut warnings = 0u8;
     for check in &checks {
         let tag = match check.level {
             CheckLevel::Ok => "[OK]  ",
-            CheckLevel::Warn => {
-                warnings += 1;
-                "[WARN]"
-            }
-            CheckLevel::Fail => {
-                failures += 1;
-                "[FAIL]"
-            }
+            CheckLevel::Warn => "[WARN]",
+            CheckLevel::Fail => "[FAIL]",
         };
         println!("{tag} {:<24} {}", check.name, check.detail);
     }

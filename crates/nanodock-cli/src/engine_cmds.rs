@@ -9,18 +9,30 @@ use tokio::net::windows::named_pipe::ClientOptions;
 
 pub const CONTROL_PIPE_NAME: &str = r"\\.\pipe\nanodock_ctl";
 
-pub async fn cmd_status() -> anyhow::Result<u8> {
+pub async fn cmd_status(json: bool) -> anyhow::Result<u8> {
     match send_control_request(ControlRequest::GetStatus).await? {
         ControlResponse::Status {
             state,
             running_containers,
             vhdx_size_bytes,
         } => {
-            println!("State:              {state:?}");
-            println!("Active streams:     {running_containers}");
-            if let Some(bytes) = vhdx_size_bytes {
-                let mb = bytes as f64 / (1024.0 * 1024.0);
-                println!("VHDX size:          {mb:.1} MB");
+            if json {
+                let payload = serde_json::json!({
+                    "state": format!("{state:?}"),
+                    "active_streams": running_containers,
+                    "vhdx_size_bytes": vhdx_size_bytes,
+                    "docker_pipe": r"\\.\pipe\docker_engine",
+                    "control_pipe": CONTROL_PIPE_NAME,
+                    "wsl_socket": "/mnt/wsl/nanodock/docker.sock",
+                });
+                println!("{}", serde_json::to_string_pretty(&payload)?);
+            } else {
+                println!("State:              {state:?}");
+                println!("Active streams:     {running_containers}");
+                if let Some(bytes) = vhdx_size_bytes {
+                    let mb = bytes as f64 / (1024.0 * 1024.0);
+                    println!("VHDX size:          {mb:.1} MB");
+                }
             }
             Ok(0)
         }

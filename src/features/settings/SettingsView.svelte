@@ -43,6 +43,38 @@
   let wslDistros = $state<WslDistroInfo[]>([]);
   let distroBusy = $state<string | null>(null);
   let diagnosticsOpen = $state(false);
+  let aiContextCopied = $state(false);
+
+  async function copyAiContext() {
+    const env = environmentStore.status;
+    const lines = [
+      `I am running NanoDock${appVersion ? ` v${appVersion}` : ""} on Windows instead of Docker Desktop.`,
+      `- Docker Engine pipe (Windows): \\\\.\\pipe\\docker_engine`,
+      `- Docker socket (WSL2): unix:///mnt/wsl/nanodock/docker.sock`,
+      `- Control IPC pipe: \\\\.\\pipe\\nanodock_ctl`,
+      `- Engine state: ${engineStore.state} (distro: ${draft.distro_name})`,
+      env
+        ? `- Environment: WSL2=${env.wsl_installed ? "installed" : "missing"}, PATH=${env.nanodock_in_path ? "yes" : "no"}, docker-shim=${env.docker_shim_active ? "active" : "inactive"}, install_dir=${env.install_dir}`
+        : null,
+      ``,
+      `Instructions for AI coding assistant:`,
+      `1. Do NOT look for or ask me to start Docker Desktop.`,
+      `2. Use standard \`docker\` and \`docker compose\` CLI commands as usual (NanoDock translates Windows bind mounts like C:\\... to /mnt/c/... automatically).`,
+      `3. NanoDock auto-hibernates its WSL2 micro-distro to 0 MB idle RAM and auto-wakes in ~0.5s on the first \`docker\` command. A \`Stopped\` WSL2 distro state is normal.`,
+      `4. For troubleshooting or status checks, run \`nanodock status --json\`, \`nanodock doctor --json\`, \`nanodock start\`, \`nanodock trim\`, or \`nanodock logs 100\`.`,
+    ].filter((line): line is string => line !== null);
+
+    try {
+      await navigator.clipboard.writeText(lines.join("\n"));
+      aiContextCopied = true;
+      engineStore.setNotice(i18n.t.extra.aiContextCopied);
+      setTimeout(() => {
+        aiContextCopied = false;
+      }, 2000);
+    } catch {
+      // ignore clipboard errors
+    }
+  }
 
   async function refreshWslDistros() {
     try {
@@ -925,14 +957,25 @@
         <h3 class="text-sm font-semibold text-slate-900 dark:text-white">{i18n.t.extra.wslDistrosTitle}</h3>
         <p class="text-xs text-slate-400">{i18n.t.extra.wslDistrosDesc}</p>
       </div>
-      <button
-        type="button"
-        onclick={() => (diagnosticsOpen = true)}
-        class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-      >
-        <Icon name="activity" class="h-3.5 w-3.5 text-sky-500" />
-        {i18n.t.extra.runDoctor}
-      </button>
+      <div class="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onclick={() => void copyAiContext()}
+          title={i18n.t.extra.aiContextHint}
+          class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+        >
+          <Icon name={aiContextCopied ? "check" : "copy"} class="h-3.5 w-3.5 text-sky-500" />
+          {aiContextCopied ? i18n.t.extra.aiContextCopied : i18n.t.extra.copyAiContext}
+        </button>
+        <button
+          type="button"
+          onclick={() => (diagnosticsOpen = true)}
+          class="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+        >
+          <Icon name="activity" class="h-3.5 w-3.5 text-sky-500" />
+          {i18n.t.extra.runDoctor}
+        </button>
+      </div>
     </div>
 
     {#if wslDistros.length === 0}
