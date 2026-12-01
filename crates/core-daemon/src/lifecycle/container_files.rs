@@ -56,9 +56,9 @@ async fn open_archive_stream<E: WslExecutor>(
 
     let mut reader = None;
     let mut status_line = String::new();
-    for attempt in 0..3 {
+    for attempt in 0..6 {
         if attempt > 0 {
-            tokio::time::sleep(Duration::from_millis(150 * attempt as u64)).await;
+            tokio::time::sleep(Duration::from_millis(200 * attempt as u64)).await;
         }
         let mut stream = transport.open_docker_stream().await?;
         stream.write_all(req.as_bytes()).await?;

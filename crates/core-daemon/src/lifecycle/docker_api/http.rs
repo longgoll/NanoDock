@@ -80,9 +80,9 @@ pub(in crate::lifecycle) async fn docker_http_json_request<E: WslExecutor>(
     };
 
     // Retry idempotent GET requests if dockerd/guest-agent closes the stream with 0 bytes
-    // (e.g. while dockerd is still initializing or recovering its socket).
+    // (e.g. while dockerd is still initializing for ~1.5s or recovering its socket).
     let max_attempts = if method.eq_ignore_ascii_case("GET") {
-        3
+        6
     } else {
         1
     };
@@ -90,7 +90,7 @@ pub(in crate::lifecycle) async fn docker_http_json_request<E: WslExecutor>(
     let mut raw = Vec::new();
     for attempt in 0..max_attempts {
         if attempt > 0 {
-            tokio::time::sleep(Duration::from_millis(150 * attempt as u64)).await;
+            tokio::time::sleep(Duration::from_millis(200 * attempt as u64)).await;
         }
         raw = send_docker_http_once(transport, req.as_bytes(), &body_bytes).await?;
         if !raw.is_empty() {
